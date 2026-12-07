@@ -66,6 +66,31 @@ TAU_DISABLE_DEBUG_WARNINGS
     #define TAU_EXTERN   extern
 #endif // __cplusplus
 
+/**
+    Shared-library support.
+    - Define TAU_SHARED_BUILD when compiling the one module (e.g. tau.dll) that contains
+      `TAU_SHARED_LIBRARY()`: Tau's globals/functions are exported from it.
+    - Define TAU_SHARED when compiling any module that uses that shared Tau (test DLLs, the exe).
+    Without either, TAU_API expands to nothing and Tau works as a plain header-only library.
+*/
+#if defined(TAU_SHARED_BUILD) || defined(TAU_SHARED)
+    #if defined(_WIN32) || defined(__CYGWIN__)
+        #ifdef TAU_SHARED_BUILD
+            #define TAU_API   __declspec(dllexport)
+        #else
+            #define TAU_API   __declspec(dllimport)
+        #endif // TAU_SHARED_BUILD
+    #elif defined(__GNUC__) || defined(__clang__)
+        #define TAU_API       __attribute__((visibility("default")))
+    #else
+        #define TAU_API
+    #endif
+    #define TAU_STATE_STORAGE   TAU_EXTERN TAU_API
+#else
+    #define TAU_API
+    #define TAU_STATE_STORAGE   static
+#endif // TAU_SHARED_BUILD || TAU_SHARED
+
 #if defined(__cplusplus)
     #include <exception>
 #endif //__cplusplus
@@ -120,10 +145,15 @@ static tau_u64 tauStatsNumTestsFailed = 0;
 static tau_u64 tauStatsSkippedTests = 0;
 static tau_ull* tauStatsFailedTestSuites = TAU_NULL;
 static tau_ull tauStatsNumFailedTestSuites = 0;
-extern tau_u64 tauStatsNumWarnings;
+TAU_EXTERN TAU_API tau_u64 tauStatsNumWarnings;
 
 // Overridden in `tau_main` if the cmdline option `--no-color` is passed
-static int tauShouldColourizeOutput = 1;
+#if defined(TAU_SHARED_BUILD) || defined(TAU_SHARED)
+    // Read by assertion macros inside test modules, so it must be one shared copy
+    TAU_EXTERN TAU_API int tauShouldColourizeOutput;
+#else
+    static int tauShouldColourizeOutput = 1;
+#endif
 static int tauDisableSummary = 0;
 static int tauDisplayOnlyFailedOutput = 0;
 static int tauDisplayTests = 0;
@@ -144,12 +174,12 @@ static const char* cmd_filter = TAU_NULL;
     If the assertion macro is not within the `TEST()` scope, it simply does not return anything - it only
     resets it back to false so that this same process occurs for the rest of the checks.
 */
-extern volatile int checkIsInsideTestSuite;
-extern volatile int hasCurrentTestFailed;
+TAU_EXTERN TAU_API volatile int checkIsInsideTestSuite;
+TAU_EXTERN TAU_API volatile int hasCurrentTestFailed;
 
 #ifndef TAU_NO_TESTING
-extern volatile int shouldFailTest;
-extern volatile int shouldAbortTest;
+TAU_EXTERN TAU_API volatile int shouldFailTest;
+TAU_EXTERN TAU_API volatile int shouldAbortTest;
 
 /**
     This function is called from within a macro in the format {CHECK|REQUIRE)_*
@@ -184,9 +214,9 @@ static void incrementWarnings() {
 
 #ifndef TAU_NO_TESTING
 // extern to the global state tau needs to execute
-TAU_EXTERN tauTestStateStruct tauTestContext;
+TAU_EXTERN TAU_API tauTestStateStruct tauTestContext;
 // External declaration for the ignored state of the current test
-TAU_EXTERN volatile int isCurrentTestIgnored;
+TAU_EXTERN TAU_API volatile int isCurrentTestIgnored;
 
 #if defined(_MSC_VER)
     #ifndef TAU_USE_OLD_QPC
@@ -1077,23 +1107,36 @@ static void tauPrintHexBufCmp(const void* const buff, const void* const ref, con
     #define TAU_SNPRINTF(...)              snprintf(__VA_ARGS__)
 #endif // _MSC_VER
 
+// Adds a test to the registry. The name is copied, so allocation and free always happen in the
+// module that owns the registry (important when test modules use a different CRT heap).
+static inline void tau_register_test_impl_(void (*const func)(void), const char* const name, const int ignored) {
+    const tau_ull index = tauTestContext.numTestSuites++;
+    const tau_ull nameSize = strlen(name) + 1;
+    char* const nameCopy = TAU_PTRCAST(char*, malloc(nameSize));
+    tauTestContext.tests = TAU_PTRCAST(tauTestSuiteStruct*,
+                                       tau_realloc(TAU_PTRCAST(void*, tauTestContext.tests),
+                                                   sizeof(tauTestSuiteStruct) * tauTestContext.numTestSuites));
+    tauTestContext.tests[index].func = func;
+    tauTestContext.tests[index].name = nameCopy;
+    tauTestContext.tests[index].ignored = ignored;
+    TAU_SNPRINTF(nameCopy, nameSize, "%s", name);
+}
+
+#if defined(TAU_SHARED_BUILD) || defined(TAU_SHARED)
+    // Defined once by TAU_SHARED_LIBRARY(); test modules register through this exported function
+    TAU_EXTERN TAU_API void tauRegisterTest(void (*func)(void), const char* name, int ignored);
+    TAU_EXTERN TAU_API int tauMain(int argc, const char* const* argv);
+#else
+    static inline void tauRegisterTest(void (*const func)(void), const char* const name, const int ignored) {
+        tau_register_test_impl_(func, name, ignored);
+    }
+#endif // TAU_SHARED_BUILD || TAU_SHARED
+
 #define TEST(TESTSUITE, TESTNAME)                                                              \
-    TAU_EXTERN tauTestStateStruct tauTestContext;                                              \
+    TAU_EXTERN TAU_API tauTestStateStruct tauTestContext;                                              \
     static void _TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME(void);                                 \
-    TAU_TEST_INITIALIZER(tau_register_##TESTSUITE##_##TESTNAME) {                              \
-        const tau_ull index = tauTestContext.numTestSuites++;                                  \
-        const char* const namePart = #TESTSUITE "." #TESTNAME;                                 \
-        const tau_ull nameSize = strlen(namePart) + 1;                                         \
-        char* const name = TAU_PTRCAST(char* , malloc(nameSize));                              \
-        tauTestContext.tests = TAU_PTRCAST(                                                    \
-                                    tauTestSuiteStruct*,                                       \
-                                    tau_realloc(TAU_PTRCAST(void* , tauTestContext.tests),     \
-                                                sizeof(tauTestSuiteStruct) *                   \
-                                                    tauTestContext.numTestSuites));            \
-        tauTestContext.tests[index].func = &_TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME;           \
-        tauTestContext.tests[index].name = name;                                               \
-        tauTestContext.tests[index].ignored = 0;                                               \
-        TAU_SNPRINTF(name, nameSize, "%s", namePart);                                          \
+    TAU_TEST_INITIALIZER(tau_register_##TESTSUITE##_##TESTNAME) { \
+        tauRegisterTest(&_TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME, #TESTSUITE "." #TESTNAME, 0); \
     }                                                                                          \
     void _TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME(void)
 
@@ -1105,7 +1148,7 @@ static void tauPrintHexBufCmp(const void* const buff, const void* const ref, con
     static void __TAU_TEST_FIXTURE_TEARDOWN_##FIXTURE(struct FIXTURE* const tau)
 
 #define TEST_F(FIXTURE, NAME)                                                                            \
-    TAU_EXTERN tauTestStateStruct tauTestContext;                                                        \
+    TAU_EXTERN TAU_API tauTestStateStruct tauTestContext;                                                        \
     static void __TAU_TEST_FIXTURE_SETUP_##FIXTURE(struct FIXTURE* const);                               \
     static void __TAU_TEST_FIXTURE_TEARDOWN_##FIXTURE(struct FIXTURE* const);                            \
     static void __TAU_TEST_FIXTURE_RUN_##FIXTURE##_##NAME(struct FIXTURE* const);                        \
@@ -1122,20 +1165,8 @@ static void tauPrintHexBufCmp(const void* const buff, const void* const ref, con
         __TAU_TEST_FIXTURE_TEARDOWN_##FIXTURE(&fixture);                                                 \
     }                                                                                                    \
                                                                                                          \
-    TAU_TEST_INITIALIZER(tau_register_##FIXTURE##_##NAME) {                                              \
-        const tau_ull index = tauTestContext.numTestSuites++;                                            \
-        const char* const namePart = #FIXTURE "." #NAME;                                                 \
-        const tau_ull nameSize = strlen(namePart) + 1;                                                   \
-        char* name = TAU_PTRCAST(char* , malloc(nameSize));                                              \
-        tauTestContext.tests = TAU_PTRCAST(                                                              \
-                                    tauTestSuiteStruct*,                                                 \
-                                    tau_realloc(TAU_PTRCAST(void*, tauTestContext.tests),                \
-                                                                sizeof(tauTestSuiteStruct) *             \
-                                                                        tauTestContext.numTestSuites));  \
-        tauTestContext.tests[index].func = &__TAU_TEST_FIXTURE_##FIXTURE##_##NAME;                       \
-        tauTestContext.tests[index].name = name;                                                         \
-        tauTestContext.tests[index].ignored = 0;                                                         \
-        TAU_SNPRINTF(name, nameSize, "%s", namePart);                                                    \
+    TAU_TEST_INITIALIZER(tau_register_##FIXTURE##_##NAME) { \
+        tauRegisterTest(&__TAU_TEST_FIXTURE_##FIXTURE##_##NAME, #FIXTURE "." #NAME, 0); \
     }                                                                                                    \
     static void __TAU_TEST_FIXTURE_RUN_##FIXTURE##_##NAME(struct FIXTURE* const tau)
 
@@ -1144,22 +1175,10 @@ static void tauPrintHexBufCmp(const void* const buff, const void* const ref, con
     This allows for temporarily disabling tests without removing them from the codebase.
 */
 #define IGNORE_TEST(TESTSUITE, TESTNAME)                                                                \
-    TAU_EXTERN tauTestStateStruct tauTestContext;                                                       \
+    TAU_EXTERN TAU_API tauTestStateStruct tauTestContext;                                                       \
     static void _TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME(void);                                          \
-    TAU_TEST_INITIALIZER(tau_register_##TESTSUITE##_##TESTNAME) {                                       \
-        const tau_ull index = tauTestContext.numTestSuites++;                                           \
-        const char* const namePart = #TESTSUITE "." #TESTNAME;                                          \
-        const tau_ull nameSize = strlen(namePart) + 1;                                                  \
-        char* const name = TAU_PTRCAST(char* , malloc(nameSize));                                       \
-        tauTestContext.tests = TAU_PTRCAST(                                                             \
-                                    tauTestSuiteStruct*,                                                \
-                                    tau_realloc(TAU_PTRCAST(void* , tauTestContext.tests),              \
-                                                sizeof(tauTestSuiteStruct) *                            \
-                                                    tauTestContext.numTestSuites));                     \
-        tauTestContext.tests[index].func = &_TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME;                    \
-        tauTestContext.tests[index].name = name;                                                        \
-        tauTestContext.tests[index].ignored = 1;    /* Mark test as ignored */                          \
-        TAU_SNPRINTF(name, nameSize, "%s", namePart);                                                   \
+    TAU_TEST_INITIALIZER(tau_register_##TESTSUITE##_##TESTNAME) { \
+        tauRegisterTest(&_TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME, #TESTSUITE "." #TESTNAME, 1); \
     }                                                                                                   \
     void _TAU_TEST_FUNC_##TESTSUITE##_##TESTNAME(void)
 
@@ -1168,7 +1187,7 @@ static void tauPrintHexBufCmp(const void* const buff, const void* const ref, con
     Maintains all the fixture functionality (setup/teardown) while allowing the test to be skipped.
 */
 #define IGNORE_TEST_F(FIXTURE, NAME)                                                                    \
-    TAU_EXTERN tauTestStateStruct tauTestContext;                                                       \
+    TAU_EXTERN TAU_API tauTestStateStruct tauTestContext;                                                       \
     static void __TAU_TEST_FIXTURE_SETUP_##FIXTURE(struct FIXTURE* const);                              \
     static void __TAU_TEST_FIXTURE_TEARDOWN_##FIXTURE(struct FIXTURE* const);                           \
     static void __TAU_TEST_FIXTURE_RUN_##FIXTURE##_##NAME(struct FIXTURE* const);                       \
@@ -1185,20 +1204,8 @@ static void tauPrintHexBufCmp(const void* const buff, const void* const ref, con
         __TAU_TEST_FIXTURE_TEARDOWN_##FIXTURE(&fixture);                                                \
     }                                                                                                   \
                                                                                                         \
-    TAU_TEST_INITIALIZER(tau_register_##FIXTURE##_##NAME) {                                             \
-        const tau_ull index = tauTestContext.numTestSuites++;                                           \
-        const char* const namePart = #FIXTURE "." #NAME;                                                \
-        const tau_ull nameSize = strlen(namePart) + 1;                                                  \
-        char* name = TAU_PTRCAST(char* , malloc(nameSize));                                             \
-        tauTestContext.tests = TAU_PTRCAST(                                                             \
-                                    tauTestSuiteStruct*,                                                \
-                                    tau_realloc(TAU_PTRCAST(void*, tauTestContext.tests),               \
-                                                                sizeof(tauTestSuiteStruct) *            \
-                                                                    tauTestContext.numTestSuites));     \
-        tauTestContext.tests[index].func = &__TAU_TEST_FIXTURE_##FIXTURE##_##NAME;                      \
-        tauTestContext.tests[index].name = name;                                                        \
-        tauTestContext.tests[index].ignored = 1;    /* Mark test as ignored */                          \
-        TAU_SNPRINTF(name, nameSize, "%s", namePart);                                                   \
+    TAU_TEST_INITIALIZER(tau_register_##FIXTURE##_##NAME) { \
+        tauRegisterTest(&__TAU_TEST_FIXTURE_##FIXTURE##_##NAME, #FIXTURE "." #NAME, 1); \
     }                                                                                                   \
     static void __TAU_TEST_FIXTURE_RUN_##FIXTURE##_##NAME(struct FIXTURE* const tau)
 
@@ -1581,6 +1588,38 @@ inline int tau_main(const int argc, const char* const * const argv) {
                                                                                \
     int main(const int argc, const char* const * const argv) {                 \
         return tau_main(argc, argv);                                           \
+    }
+
+/**
+    Define this once, in the source file of the shared library (e.g. tau.dll) compiled with
+    TAU_SHARED_BUILD. It owns the test registry, the globals and exports `tauRegisterTest`
+    and `tauMain`. Test modules compile with TAU_SHARED and only register into it.
+    Note: `tauMain` releases the registry when it finishes, so it runs the loaded tests once.
+*/
+#define TAU_SHARED_LIBRARY()                                                                    \
+    TAU_API tauTestStateStruct tauTestContext = {0, 0, 0};                                      \
+    TAU_API volatile int checkIsInsideTestSuite = 0;                                            \
+    TAU_API volatile int hasCurrentTestFailed = 0;                                              \
+    TAU_API volatile int shouldFailTest = 0;                                                    \
+    TAU_API volatile int shouldAbortTest = 0;                                                   \
+    TAU_API volatile int isCurrentTestIgnored = 0;                                              \
+    TAU_API tau_u64 tauStatsNumWarnings = 0;                                                    \
+    TAU_API int tauShouldColourizeOutput = 1;                                                   \
+    TAU_C_FUNC TAU_API void tauRegisterTest(void (*const func)(void), const char* const name,   \
+                                            const int ignored) {                                \
+        tau_register_test_impl_(func, name, ignored);                                           \
+    }                                                                                           \
+    TAU_C_FUNC TAU_API int tauMain(const int argc, const char* const* const argv) {             \
+        tauStatsTestsRan = tauStatsNumTestsFailed = tauStatsSkippedTests = 0;                   \
+        tauStatsNumWarnings = 0;                                                                \
+        const int result = tau_main(argc, argv);                                                \
+        /* tau_main frees the registry; leave it in a valid, empty state */                    \
+        tauTestContext.tests = TAU_NULL;                                                        \
+        tauTestContext.numTestSuites = 0;                                                       \
+        tauTestContext.foutput = TAU_NULL;                                                      \
+        tauStatsFailedTestSuites = TAU_NULL;                                                    \
+        tauStatsNumFailedTestSuites = 0;                                                        \
+        return result;                                                                          \
     }
 
 #endif // TAU_NO_TESTING

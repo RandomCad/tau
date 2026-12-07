@@ -65,6 +65,22 @@ TAU_NO_MAIN()
 ```
 This won't define a main function, but sets up any variables/methods that Tau needs to run properly.
 
+## Using Tau across shared libraries (DLLs)
+Tests can live in several test DLLs that all register into one shared `tau.dll`, which an executable loads first:
+
+1. Build one shared library (your "tau.dll") from a file containing only the following, compiled with `TAU_SHARED_BUILD`:
+   ```c
+   #include <tau/tau.h>
+   TAU_SHARED_LIBRARY()   // owns the registry, exports tauRegisterTest() and tauMain()
+   ```
+2. Compile every test DLL (and the exe) with `TAU_SHARED` defined and link them against that library. Test DLLs just
+   use `TEST(...)` and must **not** use `TAU_MAIN()`/`TAU_NO_MAIN()`.
+3. In the exe, load `tau.dll` (usually just by linking it), then `LoadLibrary`/`dlopen` the test DLLs, then call
+   `tauMain(argc, argv)`. It runs the tests of all loaded DLLs and returns the number of failed tests.
+
+Keep the test DLLs loaded until `tauMain` returns. `tauMain` releases the registry, so it runs the loaded tests once.
+See `test/SharedTests` for a complete example (`-DTAU_BUILDSHAREDTESTS=On`).
+
 
 # Getting Started
 ## Defining a Test Suite

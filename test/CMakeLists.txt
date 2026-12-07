@@ -19,3 +19,9 @@ if(TAU_BUILDTHIRDPARTYTESTS)
     message("------- [INFO] Building ThirdParty Tests")
     add_subdirectory(ThirdParty)
 endif() # TAU_BUILDTHIRDPARTYTESTS
+
+# ------ Shared Library Tests  ------
+if(TAU_BUILDSHAREDTESTS)
+    message("------- [INFO] Building Shared Library Tests")
+    add_subdirectory(SharedTests)
+endif() # TAU_BUILDSHAREDTESTS

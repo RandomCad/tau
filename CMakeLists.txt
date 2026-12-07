@@ -48,6 +48,7 @@ endif()
 
 option(TAU_BUILDINTERNALTESTS "Build unit tests." ${IS_MAIN_PROJECT})
 option(TAU_BUILDTHIRDPARTYTESTS "Build third party tests." OFF})
+option(TAU_BUILDSHAREDTESTS "Build tests for using Tau across shared libraries." OFF)
 option(TAU_USE_CI "Enable CI Build Targets" OFF)
 option(TAU_HIDE_INTERNAL_SYMBOLS "Hide internal symbols" ON)
 
@@ -293,7 +294,7 @@ install(
 
 # If at least one test option is ON, we need to enter the `test` directory
 # The relevant options will be parsed and the appropriate tests will be called
-if(TAU_BUILDINTERNALTESTS OR TAU_BUILDTHIRDPARTYTESTS)
+if(TAU_BUILDINTERNALTESTS OR TAU_BUILDTHIRDPARTYTESTS OR TAU_BUILDSHAREDTESTS)
     include(CTest)
     enable_testing()
     add_subdirectory(test)
